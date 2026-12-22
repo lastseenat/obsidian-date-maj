@@ -7,12 +7,12 @@ Pied de note daté, posé à la main :
 👁️ Lu 08/10/2026
 ```
 
-- Trois boutons dans l'en-tête de chaque note : **Mise à jour**, **Lue partiellement**, **Lue**
+- Trois boutons dans l'en-tête de chaque note : **Mise à jour**, **Lue**, **À lire** (tag interne enregistré dans les réglages du module, sans modifier la fiche)
 - Le modèle ajouté à la date Maj se règle dans les paramètres du module
-- Vue latérale **Par date** (icône horloge) : notes triées par date de mise à jour ou de lecture
-- Clic droit sur une note : **Marquer lue à la date de mise à jour**, **Inverser dates de lecture et de mise à jour**
+- Vue latérale **Par date** (icône horloge) : notes triées par date de mise à jour, de lecture ou **À lire**
+- Clic droit sur une note : **Marquer à lire**, **Marquer lue à la date de mise à jour**, **Inverser dates de lecture et de mise à jour**
 - Clic droit sur un paragraphe ou une puce (lecture ou édition) : **Marquer ce passage comme lu**, qui ajoute une date discrète en exposant en fin de ligne
-- Barre flottante (activée par défaut sur téléphone) : bouton en bas à droite de la note qui déplie Mise à jour, Lue en partie et Lue
+- Barre flottante (activée par défaut sur téléphone) : bouton en bas à droite de la note qui déplie Mise à jour, Lue en partie, Lue et À lire
 
 ## Installation avec BRAT
 

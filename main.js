@@ -21,7 +21,14 @@ const LU = /^\u{1F441}️? Lu( partiellement)? (\d{2})\/(\d{2})\/(\d{4})\s*$/u;
 const EXCLUDED = new Set(["AGENTS.md"]);
 const VIEW_TYPE = "date-maj-recents";
 // floatingBar : null = automatique (téléphone oui, ordinateur non)
-const DEFAULT_SETTINGS = { model: "Opus 5.5", newestFirst: false, mode: "maj", viewCreated: false, floatingBar: null };
+const DEFAULT_SETTINGS = {
+  model: "Opus 5.5",
+  newestFirst: false,
+  mode: "maj",
+  viewCreated: false,
+  floatingBar: null,
+  toRead: {},
+};
 
 const pad = (n) => String(n).padStart(2, "0");
 const format = (d) => `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`;
@@ -106,10 +113,11 @@ class RecentsView extends ItemView {
     this.render();
   }
 
-  button(parent, icon, label, onClick) {
+  button(parent, icon, label, onClick, active = false) {
     const el = parent.createDiv("clickable-icon nav-action-button");
     setIcon(el, icon);
     el.setAttr("aria-label", label);
+    el.toggleClass("is-active", active);
     el.onClickEvent(onClick);
     return el;
   }
@@ -121,21 +129,31 @@ class RecentsView extends ItemView {
     el.empty();
 
     const buttons = el.createDiv("nav-header").createDiv("nav-buttons-container");
-    const maj = settings.mode === "maj";
-    this.button(buttons, maj ? "refresh-cw" : "book-open-check",
-      maj ? "Dates de mise à jour (cliquer pour les dates de lecture)" : "Dates de lecture (cliquer pour les dates de mise à jour)",
-      () => plugin.updateSettings({ mode: maj ? "lu" : "maj" }));
+    const alireCount = plugin.countToRead();
+    this.button(buttons, "refresh-cw", "Dates de mise à jour",
+      () => plugin.updateSettings({ mode: "maj" }), settings.mode === "maj");
+    this.button(buttons, "book-open-check", "Dates de lecture",
+      () => plugin.updateSettings({ mode: "lu" }), settings.mode === "lu");
+    this.button(buttons, "bookmark", `À lire (${alireCount})`,
+      () => plugin.updateSettings({ mode: "alire" }), settings.mode === "alire");
     this.button(buttons, settings.newestFirst ? "arrow-down-wide-narrow" : "arrow-up-narrow-wide",
       settings.newestFirst ? "Plus récent en haut" : "Plus ancien en haut",
       () => plugin.updateSettings({ newestFirst: !settings.newestFirst }));
 
+    const entries = plugin.sortedEntries();
+    if (entries.length === 0) {
+      el.createDiv({ cls: "date-maj-empty", text: settings.mode === "alire" ? "Aucune note à lire" : "Aucune note datée" });
+      this.rows = new Map();
+      return;
+    }
+
     const list = el.createDiv("date-maj-list");
     this.rows = new Map();
-    for (const entry of plugin.sortedEntries()) {
+    for (const entry of entries) {
       const row = list.createDiv("tree-item-self is-clickable date-maj-row");
       row.createSpan({ cls: "date-maj-date", text: format(new Date(entry.day)) });
       row.createSpan({ cls: "date-maj-name", text: entry.file.basename });
-      if (entry.partial) row.createSpan({ cls: "date-maj-tag", text: "partiel" });
+      if (entry.tag) row.createSpan({ cls: "date-maj-tag", text: entry.tag });
       row.setAttr("aria-label", entry.file.path);
       row.setAttr("data-tooltip-position", "right");
       row.addEventListener("click", (evt) => {
@@ -178,7 +196,7 @@ class DateMajSettingTab extends PluginSettingTab {
       );
     new Setting(this.containerEl)
       .setName("Barre flottante Maj / Lu")
-      .setDesc("Bouton en bas à droite de la note qui déplie les trois boutons. Activée par défaut sur téléphone, pas sur ordinateur.")
+      .setDesc("Bouton en bas à droite de la note qui déplie les actions. Activée par défaut sur téléphone, pas sur ordinateur.")
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.floatingBarEnabled()).onChange((value) => this.plugin.updateSettings({ floatingBar: value }))
       );
@@ -188,6 +206,9 @@ class DateMajSettingTab extends PluginSettingTab {
 module.exports = class DateMaj extends Plugin {
   async onload() {
     this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+    if (!this.settings.toRead || typeof this.settings.toRead !== "object" || Array.isArray(this.settings.toRead)) {
+      this.settings.toRead = {};
+    }
     this.footers = new Map();
     this.viewsWithActions = new WeakSet();
 
@@ -199,6 +220,7 @@ module.exports = class DateMaj extends Plugin {
       ["marquer-maj", "Marquer comme mise à jour", "maj"],
       ["marquer-lu", "Marquer comme lue", "lu"],
       ["marquer-lu-partiel", "Marquer comme lue partiellement", "partiel"],
+      ["marquer-a-lire", "Marquer / retirer « À lire »", "alire"],
     ];
     for (const [id, name, kind] of commands) {
       this.addCommand({
@@ -216,7 +238,17 @@ module.exports = class DateMaj extends Plugin {
     // Clic droit sur une note (explorateur, vue par date, menu de la note)
     this.registerEvent(
       this.app.workspace.on("file-menu", (menu, file) => {
-        if (!isTarget(file) || !this.footers.get(file.path)?.maj) return;
+        if (!isTarget(file)) return;
+        const marked = this.isToRead(file.path);
+        menu.addItem((item) =>
+          item
+            .setTitle(marked ? "Retirer de « À lire »" : "Marquer à lire")
+            .setIcon("bookmark")
+            .setSection("action")
+            .onClick(() => this.mark(file, "alire"))
+        );
+        const footer = this.footers.get(file.path);
+        if (!footer?.maj) return;
         menu.addItem((item) =>
           item
             .setTitle("Marquer lue à la date de mise à jour")
@@ -224,7 +256,7 @@ module.exports = class DateMaj extends Plugin {
             .setSection("action")
             .onClick(() => this.mark(file, "lu-maj"))
         );
-        if (!this.footers.get(file.path)?.lu) return;
+        if (!footer?.lu) return;
         menu.addItem((item) =>
           item
             .setTitle("Inverser dates de lecture et de mise à jour")
@@ -262,23 +294,26 @@ module.exports = class DateMaj extends Plugin {
     this.addCommand({ id: "ouvrir-vue", name: "Afficher les notes par date", callback: () => this.revealView() });
     this.addSettingTab(new DateMajSettingTab(this.app, this));
 
-    // Barre flottante : suit la note active
-    this.registerEvent(this.app.workspace.on("active-leaf-change", () => this.syncFab()));
-    this.registerEvent(this.app.workspace.on("file-open", () => this.syncFab()));
-    this.app.workspace.onLayoutReady(() => this.syncFab());
+    // Barre flottante + état bouton À lire : suivent la note active
+    this.registerEvent(this.app.workspace.on("active-leaf-change", () => { this.syncFab(); this.syncNoteActions(); }));
+    this.registerEvent(this.app.workspace.on("file-open", () => { this.syncFab(); this.syncNoteActions(); }));
+    this.app.workspace.onLayoutReady(() => { this.syncFab(); this.syncNoteActions(); });
 
     this.app.workspace.onLayoutReady(async () => {
       // Après le chargement : Obsidian émet un « create » par fichier au démarrage
       this.registerEvent(this.app.vault.on("modify", (file) => this.index(file)));
       this.registerEvent(this.app.vault.on("create", (file) => this.index(file)));
       this.registerEvent(
-        this.app.vault.on("delete", (file) => {
-          if (this.footers.delete(file.path)) this.refreshViews();
+        this.app.vault.on("delete", async (file) => {
+          const hadFooter = this.footers.delete(file.path);
+          const hadToRead = await this.removeToRead(file.path);
+          if (hadFooter || hadToRead) this.refreshViews();
         })
       );
       this.registerEvent(
-        this.app.vault.on("rename", (file, oldPath) => {
+        this.app.vault.on("rename", async (file, oldPath) => {
           this.footers.delete(oldPath);
+          await this.renameToRead(oldPath, file.path);
           this.index(file);
         })
       );
@@ -292,6 +327,7 @@ module.exports = class DateMaj extends Plugin {
         await this.updateSettings({ viewCreated: true });
       }
       this.refreshViews();
+      this.syncNoteActions();
     });
   }
 
@@ -307,6 +343,26 @@ module.exports = class DateMaj extends Plugin {
     await this.saveData(this.settings);
     this.refreshViews(true);
     this.syncFab();
+  }
+
+  isToRead(path) {
+    return Object.prototype.hasOwnProperty.call(this.settings.toRead, path);
+  }
+
+  async removeToRead(path) {
+    if (!this.isToRead(path)) return false;
+    delete this.settings.toRead[path];
+    await this.saveData(this.settings);
+    return true;
+  }
+
+  async renameToRead(oldPath, newPath) {
+    if (!this.isToRead(oldPath)) return false;
+    const day = this.settings.toRead[oldPath];
+    delete this.settings.toRead[oldPath];
+    this.settings.toRead[newPath] = day;
+    await this.saveData(this.settings);
+    return true;
   }
 
   // ---------- Barre flottante (téléphone) ----------
@@ -333,6 +389,7 @@ module.exports = class DateMaj extends Plugin {
       ["refresh-cw", "Mise à jour", "maj"],
       ["book-open", "Lue en partie", "partiel"],
       ["book-open-check", "Lue", "lu"],
+      ["bookmark", "À lire", "alire"],
     ];
     for (const [icon, label, kind] of actions) {
       const button = panel.createEl("button", { cls: "date-maj-fab-button" });
@@ -350,23 +407,48 @@ module.exports = class DateMaj extends Plugin {
     this.fab = fab;
   }
 
-  // ---------- Boutons Maj / Lu ----------
+  // ---------- Boutons Maj / Lu / À lire ----------
 
   addNoteActions() {
     for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
       const view = leaf.view;
       if (!(view instanceof MarkdownView) || this.viewsWithActions.has(view)) continue;
-      // addAction insère à gauche : ordre affiché Maj, Lu partiellement, Lu
+      // addAction insère à gauche : ordre affiché Maj, Lu, À lire
+      view.addAction("bookmark", "Marquer à lire", () => this.mark(view.file, "alire")).addClass("date-maj-action", "date-maj-action-alire");
       view.addAction("book-open-check", "Marquer comme lue", () => this.mark(view.file, "lu")).addClass("date-maj-action");
-      view.addAction("book-open", "Marquer comme lue partiellement", () => this.mark(view.file, "partiel")).addClass("date-maj-action");
       view.addAction("refresh-cw", "Marquer comme mise à jour", () => this.mark(view.file, "maj")).addClass("date-maj-action");
       this.viewsWithActions.add(view);
+    }
+    this.syncNoteActions();
+  }
+
+  syncNoteActions() {
+    for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
+      const view = leaf.view;
+      if (!(view instanceof MarkdownView)) continue;
+      const btn = view.actionsEl?.querySelector(".date-maj-action-alire");
+      if (!btn) continue;
+      const active = !!view.file && this.isToRead(view.file.path);
+      btn.toggleClass("is-active", active);
+      btn.setAttr("aria-label", active ? "Retirer de « À lire »" : "Marquer à lire");
     }
   }
 
   async mark(file, kind) {
     if (!isTarget(file)) return;
     let day = todayDay();
+
+    if (kind === "alire") {
+      const added = !this.isToRead(file.path);
+      if (added) this.settings.toRead[file.path] = day;
+      else delete this.settings.toRead[file.path];
+      await this.saveData(this.settings);
+      this.refreshViews(true);
+      this.syncNoteActions();
+      new Notice(added ? `À lire : ${format(new Date(day))}` : "Retirée de « À lire »");
+      return;
+    }
+
     let swapped = null;
     const transform = (text) => {
       const footer = parseFooter(text);
@@ -399,6 +481,12 @@ module.exports = class DateMaj extends Plugin {
     } else {
       await this.app.vault.process(file, transform);
     }
+
+    if ((kind === "lu" || kind === "lu-maj") && (await this.removeToRead(file.path))) {
+      this.refreshViews(true);
+      this.syncNoteActions();
+    }
+
     const labels = { maj: "Mise à jour", lu: "Lue", partiel: "Lue partiellement", "lu-maj": "Lue" };
     new Notice(kind === "inverser" ? swapped || "Dates Maj et Lu nécessaires" : `${labels[kind]} : ${format(new Date(day))}`);
   }
@@ -480,18 +568,50 @@ module.exports = class DateMaj extends Plugin {
     if (!isTarget(file)) return;
     const { maj, lu } = parseFooter(await this.app.vault.cachedRead(file));
     this.footers.set(file.path, { maj, lu });
-    if (refresh) this.refreshViews();
+    if (refresh) {
+      this.refreshViews();
+      this.syncNoteActions();
+    }
+  }
+
+  countToRead() {
+    let count = 0;
+    for (const path of Object.keys(this.settings.toRead)) {
+      if (this.app.vault.getAbstractFileByPath(path) instanceof TFile) count++;
+    }
+    return count;
   }
 
   sortedEntries() {
     const dir = this.settings.newestFirst ? -1 : 1;
-    const key = this.settings.mode === "lu" ? "lu" : "maj";
+    const { mode } = this.settings;
     const entries = [];
-    for (const [path, footer] of this.footers) {
-      const value = footer[key];
-      if (!value) continue; // Notes sans date (folder notes de liens…) : non listées
-      const file = this.app.vault.getAbstractFileByPath(path);
-      if (file instanceof TFile) entries.push({ file, day: value.day, partial: !!value.partial });
+    if (mode === "alire") {
+      for (const [path, addedDay] of Object.entries(this.settings.toRead)) {
+        const file = this.app.vault.getAbstractFileByPath(path);
+        if (!(file instanceof TFile)) continue;
+        const footer = this.footers.get(path);
+        const day = typeof addedDay === "number" ? addedDay : (footer?.maj?.day ?? file.stat.mtime);
+        const tag = footer?.lu?.partial
+          ? "partiel"
+          : footer?.maj && footer?.lu && footer.maj.day > footer.lu.day
+            ? "maj"
+            : !footer?.lu
+              ? "non lue"
+              : "à lire";
+        entries.push({ file, day, tag });
+      }
+    } else {
+      const key = mode === "lu" ? "lu" : "maj";
+      for (const [path, footer] of this.footers) {
+        const value = footer[key];
+        if (!value) continue; // Notes sans date (folder notes de liens…) : non listées
+        const file = this.app.vault.getAbstractFileByPath(path);
+        if (file instanceof TFile) {
+          const tag = value.partial ? "partiel" : this.isToRead(path) ? "à lire" : null;
+          entries.push({ file, day: value.day, tag });
+        }
+      }
     }
     return entries.sort((a, b) => dir * (a.day - b.day || a.file.stat.mtime - b.file.stat.mtime));
   }

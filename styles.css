@@ -6,6 +6,22 @@
   padding: var(--size-4-2);
 }
 
+.date-maj-recents .nav-action-button.is-active {
+  background-color: var(--background-modifier-hover);
+  color: var(--interactive-accent);
+}
+
+.date-maj-action-alire.is-active {
+  color: var(--interactive-accent);
+}
+
+.date-maj-empty {
+  padding: var(--size-4-4);
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  text-align: center;
+}
+
 .date-maj-list {
   padding: 0 var(--size-4-2) var(--size-4-4);
 }
